@@ -1321,8 +1321,8 @@ document.querySelectorAll('.time-mode-btn').forEach(btn=>{
 function startPlay(){
   isPlaying=true;
   document.getElementById('playBtn').textContent='⏸';
-  // 2.0: 説明しやすいよう朝6時〜23時台だけを回す（1時間15秒なら1周 約4分半）
-  const hours = Array.from({length:18},(_,i)=>i+6);
+  // 2.0: 0時〜23時台をすべて同じ速さで回す（1時間15秒なら1周6分）
+  const hours = Array.from({length:24},(_,i)=>i);
   let h = hours.includes(currentHour) ? currentHour : hours[0];
   if(allFlows.length===0){stopPlay();return;}
 
@@ -1337,12 +1337,14 @@ function startPlay(){
     document.getElementById('timeModeHour').classList.add('active');
     const next = hours[idx+1];
     if(next===undefined){
-      if(loopPlay){ h = hours[0]; playTimer = setTimeout(tick, 1000); return; }
-      stopPlay(); return;
+      // 23時台も他の時間と同じ長さだけ見せてから、ループなら0時へ、そうでなければ止める
+      hourDurMs = HOUR_SEC * 1000; runClock(hours[idx]); h = hours[0];
+      playTimer = setTimeout(() => { if (loopPlay) tick(); else stopPlay(); }, hourDurMs);
+      return;
     }
     const hasData = allFlows.some(f=>f.hour===h);
     h = next;
-    hourDurMs = hasData ? HOUR_SEC * 1000 : 1500;   // データのない時間帯は素早く飛ばす
+    hourDurMs = HOUR_SEC * 1000;   // データのない時間帯も同じ長さで見せる
     runClock(hours[idx]);
     playTimer = setTimeout(tick, hourDurMs);
   }
