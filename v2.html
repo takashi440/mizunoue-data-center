@@ -351,7 +351,7 @@ body.exhibition #exit-exhibition {
 <div class="main">
   <div id="map-wrap">
     <div id="map"></div>
-    <div id="clock2"><div class="c-time" id="c2time">終日</div><div class="c-sub" id="c2sub">1時間を15秒で再生</div><div class="c-bar"><i id="c2bar"></i></div>
+    <div id="clock2"><div class="c-time" id="c2time">終日</div><div class="c-sub" id="c2sub">1時間を15秒で再生・粒1つ＝1人</div><div class="c-sub" id="c2mode">移動の時刻：1時間の中にばらして表示</div><div class="c-sub"><span style="color:#44ccff">●</span> 通過　<span style="color:#ff9944">●</span> 滞在</div><div class="c-bar"><i id="c2bar"></i></div>
       <div id="speedGroup" title="1時間を何秒で再生するか" style="margin-top:8px"><button data-sec="15">15秒</button><button data-sec="30">30秒</button><button data-sec="90">90秒</button></div></div>
     <button id="drawer-btn" onclick="toggleDrawer()">≡ Flows</button>
 
@@ -505,8 +505,46 @@ let playTimer=null;
 // 2.0: 1時間を何秒で再生するか（?sec=で指定可）。ループは最初からON
 let HOUR_SEC = Math.min(300, Math.max(5, parseInt(new URLSearchParams(location.search).get('sec')) || 15));
 let clockRaf = null, hourStartedAt = 0, hourDurMs = 0;
+// 2.0: 再生中は「粒1つ＝1人」。その時間帯の各経路の人数ぶんだけ粒を出す
+// 出す時刻はその時間の中でばらす。最後の粒が次の時間帯に入る前に着くよう、出すのは前半〜中盤まで
+let spawnSched = [];
+// MOVES：GASが移動1件ごとの時刻と移動時間を返したときだけ入る（なければ1時間の中にばらす）
+let MOVES = null;
+const MIN_DUR_MS = 500;   // 移動時間をそのまま縮めると一瞬で消えるので、表示は最短0.5秒にする
+function buildSchedule(){
+  const win = Math.max(hourDurMs * 0.5, hourDurMs - 6000);
+  spawnSched = [];
+  if (MOVES && currentHour >= 0) {
+    // 人数は visitor_flow（flows）の数のまま。時刻と移動時間だけ実データ（MOVES）から取る
+    // 実データが多ければ時刻順に均等に選び、足りなければ残りは1時間の中にばらす
+    let real = 0, need = 0;
+    flows.forEach(f => {
+      const n = f.count | 0; need += n;
+      const L = MOVES.filter(m => m.hour === currentHour && m.from === f.from && m.to === f.to);
+      const k = Math.min(n, L.length);
+      for (let i = 0; i < k; i++) {
+        const m = L[Math.floor((i + 0.5) * L.length / k)];
+        spawnSched.push({ t: m.sec / 3600 * hourDurMs, flow: f,
+                          dur: Math.max(MIN_DUR_MS, m.travel / 3600 * hourDurMs) });
+      }
+      for (let i = k; i < n; i++) spawnSched.push({ t: Math.random() * win, flow: f });
+      real += k;
+    });
+    spawnSched.sort((a, b) => a.t - b.t);
+    const el = document.getElementById('c2mode');
+    if (el) el.textContent = need ? `実データの時刻・速さ：${real}/${need}人` : '移動の時刻・速さ：実データ';
+    return;
+  }
+  flows.forEach(f => {
+    const n = f.count | 0;
+    for (let i = 0; i < n; i++) spawnSched.push({ t: (i + Math.random()) / n * win, flow: f });
+  });
+  spawnSched.sort((a, b) => a.t - b.t);
+}
+function exactMode(){ return isPlaying && currentHour >= 0; }
 function runClock(h){
   hourStartedAt = performance.now();
+  buildSchedule();
   if (clockRaf) cancelAnimationFrame(clockRaf);
   const t = document.getElementById('c2time'), bar = document.getElementById('c2bar');
   (function f(){
@@ -520,7 +558,7 @@ function runClock(h){
 function setHourSec(sec){
   HOUR_SEC = sec;
   document.querySelectorAll('#speedGroup button').forEach(b => b.classList.toggle('active', +b.dataset.sec === sec));
-  document.getElementById('c2sub').textContent = '1時間を' + sec + '秒で再生';
+  document.getElementById('c2sub').textContent = '1時間を' + sec + '秒で再生・粒1つ＝1人';
 }
 let loopPlay=false;
 const leafletMarkers=[], sideItems=[];
@@ -581,6 +619,22 @@ function animCount(el,target,dur=900){
   })(t0);
 }
 
+// GAS側に「移動1件ごと」の返し方を足したら true にする（それまでは余計な問い合わせをしない）
+const MOVES_API = true;
+async function fetchMoves(date){
+  MOVES = null;
+  if (!MOVES_API) return;
+  try{
+    const res = await fetch(GAS_API_URL, { method:'POST', body: JSON.stringify({ date, moves: true }) });
+    const j = await res.json();
+    if (Array.isArray(j.moves)) {
+      MOVES = j.moves.map(m => ({ from: m.from_loc, to: m.to_loc, hour: parseInt(m.hour_jst),
+        sec: parseInt(m.sec_in_hour), travel: parseInt(m.travel_sec), distance: parseFloat(m.distance) }));
+    }
+  }catch(e){ MOVES = null; }
+  const el = document.getElementById('c2mode');
+  if (el) el.textContent = MOVES ? '移動の時刻・速さ：実データ' : '移動の時刻：1時間の中にばらして表示';
+}
 async function fetchData(date){
   show('Loading data...'); dataReady=false;
   try{
@@ -598,6 +652,7 @@ async function fetchData(date){
     window._totalVisitors=parseInt(json.total)||0;
     todayEvents=json.events||[];
     $('dateBadge').textContent=json.date;
+    fetchMoves(date);
     hide(); dataReady=true; return true;
   }catch(e){ show('❌ Load failed: '+e.message); return false; }
 }
@@ -1153,12 +1208,29 @@ new p5(function(s){
     if(!dataReady){s.clear();return;}
     if(needsClear){particles=[];s.clear();return;}
     s.clear();
-    flows.forEach(flow=>{
-      if(!isVisible(flow))return;
-      const spawnRate = 0.015 + Math.min(flow.count / 300, 1) * 0.26;
-      if(s.random() < spawnRate) particles.push(new Particle(flow));
-    });
-    if(particles.length>700)particles.splice(0,particles.length-700);
+    if(exactMode()){
+      // 実数モード：予定の時刻が来た粒だけを出す（上限で間引かない）
+      const el = performance.now() - hourStartedAt;
+      while(spawnSched.length && spawnSched[0].t <= el){
+        const it = spawnSched.shift();
+        if(!isVisible(it.flow)) continue;
+        const p = new Particle(it.flow);
+        // 演出をやめる：色は通過／滞在の2色、大きさは一定、ゆらぎなし
+        const stay = isStaying(it.flow.distance);
+        p.r = stay ? 255 : 68; p.g = stay ? 153 : 204; p.b = stay ? 68 : 255;
+        p.sz = 3.5; p.jit = 0; p.t = 0;
+        // 速さ：実際の移動時間があればそれに合わせる。なければ種類ごとに一定
+        p.speed = it.dur ? 1 / (it.dur / (1000 / 60)) : (stay ? 0.005 : 0.0135);
+        particles.push(p);
+      }
+    } else {
+      flows.forEach(flow=>{
+        if(!isVisible(flow))return;
+        const spawnRate = 0.015 + Math.min(flow.count / 300, 1) * 0.26;
+        if(s.random() < spawnRate) particles.push(new Particle(flow));
+      });
+      if(particles.length>700)particles.splice(0,particles.length-700);
+    }
     particles=particles.filter(p=>{p.update();if(p.alive)p.draw();return p.alive;});
     drawRings(); drawNodeStats(); drawVignette();
   };
